@@ -39,7 +39,16 @@ a {
 				<div><img src="logotype.svg" style="padding:0.3em;"></div>
 				<div style="margin:auto;"><div>ELRS Buddy</div><div style="font-size:0.5em; font-weight:normal; text-align:right;">v1.0.4</div></div>
 			</div>
-			<div style="text-align: center;">
+			<div id="lua-info" style="color: white; text-align: center; margin-top: 1em;">
+				<div style="font-size: 0.9em; opacity: 0.8;">Current: <span id="lua-filename">elrsV3.lua</span></div>
+				<div id="lua-version" style="font-weight: bold; margin-top: 0.2em;">-- (no connection)</div>
+			</div>
+			<div style="text-align: center; margin-top: 1em; display: flex; flex-direction: column; gap: 0.5em; align-items: center;">
+				<button id="upload-btn" style="width: auto; padding: 0.5em 1em; cursor: pointer; border-radius: 4px; border: 1px solid white; background: rgba(255,255,255,0.1); color: white;">Upload Lua</button>
+				<input type="file" id="lua-upload" style="display: none;" accept=".lua">
+				<a id="download-link" href="elrsV3.lua" download="elrsV3.lua" style="font-size: 0.8em; color: white; opacity: 0.7; text-decoration: underline;">Download Current Lua</a>
+			</div>
+			<div style="text-align: center; margin-top: 2em;">
 				<a target="_blank" href="https://youtube.com/playlist?list=PL5blJzbVpLjFwGb_-_IBfnscjPwTEA98u">Introduction / Howto</a>
 			</div>
 		</div>
@@ -294,7 +303,8 @@ lcd = {
 		lcd.textConfig(flags);
 		const tmetrics = lcd.ctx.measureText(text);
 		const boundw = Math.round(tmetrics.actualBoundingBoxLeft + tmetrics.actualBoundingBoxRight);
-		return boundw;
+		const boundh = Math.round(tmetrics.actualBoundingBoxAscent + tmetrics.actualBoundingBoxDescent);
+		return [boundw, boundh || 22];
 	},
 	'getLastPos': function () {
 		return lcd.lastpos;
@@ -346,6 +356,11 @@ function portstr (info) {
 }
 
 function loadpairedports (verbose=true) {
+	if (navigator.serial === undefined) {
+		llog('Browser does not support Web Serial API (e.g. Safari). Please use a Chrome-based browser.');
+		pairbutton.disabled = true;
+		return;
+	}
 	navigator.serial.getPorts().then((ports) => {
 		let info;
 		let npairedport = null;
@@ -372,6 +387,8 @@ function loadpairedports (verbose=true) {
 			connbutton.disabled = true;
 			connbutton.innerHTML = 'connect';
 		}
+	}).catch((e) => {
+		llog(`Error listing ports: ${e.message}`);
 	});
 }
 
@@ -394,6 +411,10 @@ function elrsrun (key = 0) {
 		elrsrefresh(true);
 		elrs = null;
 		return;
+	}
+	if (elrs.getDeviceName) {
+		const name = elrs.getDeviceName();
+		document.getElementById('lua-version').innerText = name || '--';
 	}
 	ret = multiret('crossfireTelemetryPush');
 	if (ret[1] !== undefined) {
@@ -451,6 +472,20 @@ async function boot () {
 	lcd.WHITE = lua.global.get('WHITE');
 	lcd.CUSTOM_COLOR = lua.global.get('CUSTOM_COLOR');
 	lua.global.set('lcd', lcd);
+	
+	// Wrap sizeText to support multiple return values and prevent js_proxy arithmetic errors
+	lua.global.set('_js_sizeText', lcd.sizeText);
+	await window.lua.doString(`
+		local _js_sizeText = _js_sizeText
+		lcd.sizeText = function(...)
+			local res = _js_sizeText(...)
+			if type(res) == 'userdata' or type(res) == 'table' then
+				return tonumber(res[1]) or 0, tonumber(res[2]) or 22
+			end
+			return tonumber(res) or 0, 22
+		end
+	`);
+
 	lua.global.set('popupConfirmation', edgetx_popupConfirmation);
 	let key = lua.global.get('EVT_VIRTUAL_ENTER');
 	keymap[13] = key; // Enter
@@ -483,6 +518,38 @@ connbutton = document.getElementById('connect');
 pairbutton = document.getElementById('pair');
 startbutton = document.getElementById('start');
 statusspan = document.getElementById('crsfstatus');
+uploadbtn = document.getElementById('upload-btn');
+fileupload = document.getElementById('lua-upload');
+filename_display = document.getElementById('lua-filename');
+download_link = document.getElementById('download-link');
+
+uploadbtn.addEventListener('click', () => fileupload.click());
+fileupload.addEventListener('change', async (ev) => {
+	const file = ev.target.files[0];
+	if (!file) return;
+	
+	llog(`Loading ${file.name}...`);
+	const text = await file.text();
+	const uint8 = new TextEncoder().encode(text);
+	await wasmoon.factory.mountFile('elrsV3.lua', uint8);
+	
+	filename_display.innerText = file.name;
+	
+	const blob = new Blob([text], { type: 'text/x-lua' });
+	const url = URL.createObjectURL(blob);
+	download_link.href = url;
+	download_link.download = file.name;
+
+	if (elrs != null) {
+		crossfireFlush();
+		elrsrefresh(true);
+		elrs = null;
+	}
+	elrs_load = await window.lua.doString('return loadelrs()');
+	elrs = elrs_load();
+	elrs.init();
+	elrsrefresh();
+});
 popup_status = {
 	'title': null,
 	'message': null,
@@ -627,13 +694,13 @@ document.querySelector('script[src="elrsV3.lua"]').addEventListener(
 	}
 );
 
-navigator.serial.addEventListener("connect", (e) => {
+navigator.serial?.addEventListener("connect", (e) => {
 	const info = e.target.getInfo();
 	const str = portstr(info);
 	llog(`paired device ${str} attached`);
 	loadpairedports(false);
 });
-navigator.serial.addEventListener("disconnect", (e) => {
+navigator.serial?.addEventListener("disconnect", (e) => {
 	const info = e.target.getInfo();
 	const str = portstr(info);
 	llog(`paired device ${str} detached`);
@@ -641,19 +708,30 @@ navigator.serial.addEventListener("disconnect", (e) => {
 });
 
 pairbutton.addEventListener("click", () => {
+	if (navigator.serial === undefined) {
+		llog('Browser does not support Web Serial API. Pairing unavailable.');
+		return;
+	}
 	if (pairedport != null) {
 		pairedport.port.forget().then(() => {
 			llog(`device ${pairedport.info} unpaired`);
 			loadpairedports();
+		}).catch((e) => {
+			llog(`Error unpairing: ${e.message}`);
 		});
 	} else {
+		llog('Requesting device pair...');
 		navigator.serial.requestPort().then((port) => {
 			const info = port.getInfo();
 			const str = portstr(info);
 			llog(`device ${str} paired`);
 			loadpairedports(false);
 		}).catch((e) => {
-			if (e.name == 'NotFoundError') return;
+			if (e.name == 'NotFoundError') {
+				llog('Pairing cancelled by user');
+				return;
+			}
+			llog(`Error pairing: ${e.message}`);
 			throw(e);
 		});
 	}
