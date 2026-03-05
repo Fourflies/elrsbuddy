@@ -167,8 +167,8 @@ a {
 		return table.pack(f(...))
 	end
 	
-	function loadelrs ()
-		ELRS_LOAD = loadfile('elrsV3.lua')
+	function loadelrs (filename)
+		ELRS_LOAD = loadfile(filename or 'elrsV3.lua')
 		return ELRS_LOAD
 	end
 	
@@ -419,9 +419,7 @@ function elrsrun (key = 0) {
 			document.getElementById('lua-version').innerText = name || '--';
 		}
 	} catch (e) {
-		llog('ELRS Lua error: ' + e.message);
-		elrsrefresh(true);
-		elrs = null;
+		showLuaError(e.message);
 		return;
 	}
 	ret = multiret('crossfireTelemetryPush');
@@ -431,6 +429,36 @@ function elrsrun (key = 0) {
 	if (popup_status.visible) {
 		llog(`popup ${popup_status.title}: ${popup_status.message}`);
 	}
+}
+
+function showLuaError(msg) {
+	llog('LUA ERROR: ' + msg);
+	elrsrefresh(true);
+	elrs = null;
+	
+	// Draw error on LCD
+	lcd.clear();
+	lcd.ctx.fillStyle = '#ff0000';
+	lcd.ctx.font = 'bold 24px monospace';
+	lcd.ctx.fillText('LUA ERROR', 10, 40);
+	lcd.ctx.fillStyle = '#ffffff';
+	lcd.ctx.font = '14px monospace';
+	
+	// Simple text wrapping for the error message
+	const words = msg.split(' ');
+	let line = '';
+	let y = 70;
+	for (let n = 0; n < words.length; n++) {
+		let testLine = line + words[n] + ' ';
+		if (testLine.length > 50) {
+			lcd.ctx.fillText(line, 10, y);
+			line = words[n] + ' ';
+			y += 20;
+		} else {
+			line = testLine;
+		}
+	}
+	lcd.ctx.fillText(line, 10, y);
 }
 
 function elrsrefresh (clear=false) {
@@ -552,8 +580,19 @@ fileupload.addEventListener('change', async (ev) => {
 	
 	llog(`Loading ${file.name}...`);
 	const text = await file.text();
+	
+	// Show last 5 lines to verify content
+	const lines = text.trim().split('\n');
+	const lastLines = lines.slice(-5);
+	llog('--- Last 5 lines ---');
+	lastLines.forEach(l => llog('> ' + l));
+	llog('-------------------');
+
 	const uint8 = new TextEncoder().encode(text);
-	await wasmoon.factory.mountFile('elrsV3.lua', uint8);
+	
+	// Use a unique filename in the virtual FS to force a fresh load
+	const vFilename = `upload_${Date.now()}.lua`;
+	await wasmoon.factory.mountFile(vFilename, uint8);
 	
 	filename_display.innerText = file.name;
 	
@@ -562,15 +601,45 @@ fileupload.addEventListener('change', async (ev) => {
 	download_link.href = url;
 	download_link.download = file.name;
 
+	// Reset state and clear canvas
 	if (elrs != null) {
-		crossfireFlush();
 		elrsrefresh(true);
 		elrs = null;
 	}
-	elrs_load = await window.lua.doString('return loadelrs()');
-	elrs = elrs_load();
-	elrs.init();
-	elrsrefresh();
+	crossfireFlush();
+	lcd.clear(); // Clear the LCD so we don't see old frames
+
+	try {
+		// Pass the unique filename to the loader
+		const elrs_loader_factory = await window.lua.doString(`return loadelrs("${vFilename}")`);
+		if (typeof elrs_loader_factory !== 'function') {
+			throw new Error('Script did not return a valid loader function');
+		}
+		
+		elrs = elrs_loader_factory();
+		if (!elrs) {
+			throw new Error('Script returned nil');
+		}
+		
+		// Detailed check of required functions
+		const hasInit = typeof elrs.init === 'function';
+		const hasRun = typeof elrs.run === 'function';
+		
+		if (!hasInit || !hasRun) {
+			let missing = [];
+			if (!hasInit) missing.push('init()');
+			if (!hasRun) missing.push('run()');
+			throw new Error(`Script is missing ${missing.join(' and ')} function(s)`);
+		}
+
+		llog(`Initializing ${file.name}...`);
+		elrs.init();
+		elrsrefresh();
+		llog(`${file.name} started successfully`);
+	} catch (e) {
+		showLuaError(e.message);
+		console.error('Lua Load Error:', e);
+	}
 });
 popup_status = {
 	'title': null,

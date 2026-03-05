@@ -955,4 +955,4 @@ local function run(event, touchState)
   return exitscript
 end
 
-return { init=init, run=run }
+return { init=init, run=run}

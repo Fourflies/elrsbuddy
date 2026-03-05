@@ -112,6 +112,21 @@ function decode_unknown (buf, type) {
 	return DECODED_UNKNOWN;
 }
 
+function decode_link_statistics (buf) {
+	const up_rssi1 = buf.getUint8(0);
+	const up_rssi2 = buf.getUint8(1);
+	const up_lq = buf.getUint8(2);
+	const up_snr = buf.getInt8(3);
+	const active_ant = buf.getUint8(4);
+	const rf_mode = buf.getUint8(5);
+	const up_tx_pwr = buf.getUint8(6);
+	const dn_rssi = buf.getUint8(7);
+	const dn_lq = buf.getUint8(8);
+	const dn_snr = buf.getInt8(9);
+	log(`LINK_STAT: up_lq=${up_lq} up_snr=${up_snr} rf_mode=${rf_mode} dn_lq=${dn_lq} dn_snr=${dn_snr}`);
+	return DECODED_FORWARD;
+}
+
 function decode_elrs_status (buf) {
 	const [ dst, src ] = decode_extended(buf);
 	const nbad = buf.getUint8(2);
@@ -205,7 +220,7 @@ const DECODE = Array(
 	decode_unknown, // CRSF_FRAMETYPE_HEARTBEAT
 	decode_unknown, decode_unknown, decode_unknown, decode_unknown,
 	decode_unknown, decode_unknown, decode_unknown, decode_unknown,
-	decode_unknown, // CRSF_FRAMETYPE_LINK_STATISTICS
+	decode_link_statistics, // CRSF_FRAMETYPE_LINK_STATISTICS
 	decode_unknown,
 	decode_unknown, // CRSF_FRAMETYPE_RC_CHANNELS_PACKED
 	decode_unknown, // CRSF_FRAMETYPE_SUBSET_RC_CHANNELS_PACKED
