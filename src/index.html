@@ -404,17 +404,25 @@ function edgetx_popupConfirmation (title, message, event) {
 }
 
 function elrsrun (key = 0) {
+	if (elrs == null || typeof elrs.run !== 'function') return;
 	popup_status.visible = false;
-	if (elrs.run(key) != 0) {
-		llog('ELRS Lua exited!');
-		crossfireFlush();
+	try {
+		if (elrs.run(key) != 0) {
+			llog('ELRS Lua exited!');
+			crossfireFlush();
+			elrsrefresh(true);
+			elrs = null;
+			return;
+		}
+		if (elrs.getDeviceName && typeof elrs.getDeviceName === 'function') {
+			const name = elrs.getDeviceName();
+			document.getElementById('lua-version').innerText = name || '--';
+		}
+	} catch (e) {
+		llog('ELRS Lua error: ' + e.message);
 		elrsrefresh(true);
 		elrs = null;
 		return;
-	}
-	if (elrs.getDeviceName) {
-		const name = elrs.getDeviceName();
-		document.getElementById('lua-version').innerText = name || '--';
 	}
 	ret = multiret('crossfireTelemetryPush');
 	if (ret[1] !== undefined) {
@@ -471,18 +479,32 @@ async function boot () {
 	lcd.BLACK = lua.global.get('BLACK');
 	lcd.WHITE = lua.global.get('WHITE');
 	lcd.CUSTOM_COLOR = lua.global.get('CUSTOM_COLOR');
-	lua.global.set('lcd', lcd);
 	
-	// Wrap sizeText to support multiple return values and prevent js_proxy arithmetic errors
-	lua.global.set('_js_sizeText', lcd.sizeText);
+	// Map JS functions to the Lua 'lcd' table individually.
+	// This preserves the Lua table structure and allows native Lua wrappers.
+	lua.global.set('jsLcd', lcd);
 	await window.lua.doString(`
-		local _js_sizeText = _js_sizeText
+		lcd = lcd or {}
+		lcd.clear = function(...) return jsLcd.clear(...) end
+		lcd.drawLine = function(...) return jsLcd.drawLine(...) end
+		lcd.drawGauge = function(...) return jsLcd.drawGauge(...) end
+		lcd.drawRectangle = function(...) return jsLcd.drawRectangle(...) end
+		lcd.drawFilledRectangle = function(...) return jsLcd.drawFilledRectangle(...) end
+		lcd.drawText = function(...) return jsLcd.drawText(...) end
+		lcd.setColor = function(...) return jsLcd.setColor(...) end
+		lcd.RGB = function(...) return jsLcd.RGB(...) end
+		lcd.getLastPos = function(...) return jsLcd.getLastPos(...) end
+		
+		-- Native Lua wrapper for sizeText to correctly return multiple values.
+		-- Wasmoon proxies JS arrays as objects where indices start at 0.
 		lcd.sizeText = function(...)
-			local res = _js_sizeText(...)
-			if type(res) == 'userdata' or type(res) == 'table' then
-				return tonumber(res[1]) or 0, tonumber(res[2]) or 22
+			local res = jsLcd.sizeText(...)
+			if res then
+				local w = tonumber(res[0]) or tonumber(res[1]) or 0
+				local h = tonumber(res[1]) or tonumber(res[2]) or 22
+				return w, h
 			end
-			return tonumber(res) or 0, 22
+			return 0, 22
 		end
 	`);
 
